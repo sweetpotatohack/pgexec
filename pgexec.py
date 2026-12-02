@@ -35,8 +35,7 @@ try:
 except ImportError:
     sys.exit("[!] Не найден psycopg2. Установите: pip3 install psycopg2-binary")
 
-VERSION = "2.1.0"
-DEFAULT_TABLE = "cmd_exec"
+VERSION = "2.2.0"
 HISTORY_FILE = pathlib.Path.home() / ".pgexec_history"
 
 
@@ -119,18 +118,22 @@ def connect(host, port, user, password, dbname, sslmode, connect_timeout, dsn=No
     if password is not None:
         kwargs["password"] = password
     if dsn:
-        return psycopg2.connect(dsn, **kwargs)
-    if host is not None:
-        kwargs["host"] = host
-    if port is not None:
-        kwargs["port"] = port
-    if user is not None:
-        kwargs["user"] = user
-    if dbname is not None:
-        kwargs["dbname"] = dbname
-    if sslmode is not None:
-        kwargs["sslmode"] = sslmode
-    return psycopg2.connect(**kwargs)
+        conn = psycopg2.connect(dsn, **kwargs)
+    else:
+        if host is not None:
+            kwargs["host"] = host
+        if port is not None:
+            kwargs["port"] = port
+        if user is not None:
+            kwargs["user"] = user
+        if dbname is not None:
+            kwargs["dbname"] = dbname
+        if sslmode is not None:
+            kwargs["sslmode"] = sslmode
+        conn = psycopg2.connect(**kwargs)
+    # DDL/команды должны коммититься сразу, иначе сессии мешают друг другу
+    conn.autocommit = True
+    return conn
 
 
 def conn_summary(conn):
@@ -532,8 +535,7 @@ def main():
     p.add_argument("--sslmode", default=None, help="sslmode (по умолчанию prefer)")
     p.add_argument("--connect-timeout", type=int, default=10, help="таймаут подключения, сек (по умолчанию 10)")
     p.add_argument("-c", "--command", help="выполнить одну команду и выйти")
-    p.add_argument("-t", "--table", default=DEFAULT_TABLE, help="имя временной таблицы (по умолчанию cmd_exec)")
-    p.add_argument("--random-table", action="store_true", help="случайное имя временной таблицы (стелс)")
+    p.add_argument("-t", "--table", default=None, help="имя временной таблицы (по умолчанию генерируется уникальное)")
     p.add_argument("--timeout", type=int, default=0, help="обернуть команду в GNU timeout <сек>")
     p.add_argument("--stderr-separate", action="store_true", help="не подмешивать stderr к stdout")
     p.add_argument("--check", action="store_true", help="проверить подключение и право, затем выйти")
@@ -544,7 +546,9 @@ def main():
 
     USE_COLOR = not args.no_color
 
-    if args.random_table:
+    # у каждой сессии своя уникальная таблица, чтобы операторы не мешали друг другу;
+    # при необходимости можно задать явное имя через -t/--table
+    if not args.table:
         args.table = random_table()
 
     password = args.password

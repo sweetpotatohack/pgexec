@@ -24,9 +24,9 @@
 $ ./pgexec.py -h 10.10.10.5 -U postgres -W
 Password:
 ============================================================
-pgexec v2.1.0 — терминал через PostgreSQL COPY FROM PROGRAM
+pgexec v2.2.0 — терминал через PostgreSQL COPY FROM PROGRAM
   host: 10.10.10.5:5432  db: postgres  user: postgres
-  table: cmd_exec
+  table: pg_a1b2c3d4e5   # уникальное имя на каждую сессию
   выход: exit / Ctrl+D
 ============================================================
 postgres@10.10.10.5:/var/lib/postgresql$ id; whoami
@@ -60,10 +60,10 @@ postgres@10.10.10.5:/tmp$ exit
 ## Принцип работы
 
 ```sql
-DROP TABLE IF EXISTS cmd_exec;
-CREATE TABLE cmd_exec (id serial primary key, output text);
-COPY cmd_exec (output) FROM PROGRAM '<command> 2>&1';
-SELECT output FROM cmd_exec ORDER BY id;
+DROP TABLE IF EXISTS <table>;
+CREATE TABLE <table> (id serial primary key, output text);
+COPY <table> (output) FROM PROGRAM '<command> 2>&1';
+SELECT output FROM <table> ORDER BY id;
 ```
 
 - `COPY ... FROM PROGRAM` запускает команду через shell на сервере БД.
@@ -89,11 +89,15 @@ chmod +x pgexec.py
 ```bash
 ./pgexec.py -h 10.10.10.5 -U postgres -W          # стандартный порт 5432
 ./pgexec.py -h 10.10.10.5 -p 5555 -U postgres -W  # кастомный порт
+./pgexec.py -h 10.10.10.5 -U postgres -W -t my_tbl  # кастомное имя таблицы
 ```
 
 - `-W` без значения — спросит пароль интерактивно.
 - `-W 'secret'` — передать пароль сразу.
 - Работают также `PGPASSWORD` и `~/.pgpass`.
+- **Имя таблицы по умолчанию уникальное для каждой сессии**, поэтому несколько
+  операторов могут работать одновременно и не мешать друг другу. Если нужно
+  конкретное имя — задай `-t`.
 
 ### Одна команда (для скриптов)
 
@@ -152,8 +156,7 @@ ssh -L 5432:127.0.0.1:5432 user@pivot -N &
 | `--sslmode` | `prefer` / `require` / `disable` |
 | `--connect-timeout` | Таймаут подключения, сек (по умолчанию `10`) |
 | `-c, --command` | Одна команда и выход |
-| `-t, --table` | Имя временной таблицы (по умолчанию `cmd_exec`) |
-| `--random-table` | Случайное имя таблицы (стелс) |
+| `-t, --table` | Имя временной таблицы (по умолчанию генерируется уникальное) |
 | `--timeout` | Обернуть команду в GNU `timeout <сек>` |
 | `--stderr-separate` | Не подмешивать stderr |
 | `--check` | Проверить подключение и право, затем выйти |
@@ -168,13 +171,14 @@ ssh -L 5432:127.0.0.1:5432 user@pivot -N &
 
 На сервере БД остаются:
 
-- временная таблица `<table>` (по умолчанию `cmd_exec`);
+- временная таблица `<table>` (по умолчанию — уникальное случайное имя для каждой сессии);
 - SQL-запросы с телом команды в `postgresql.log` (если включён `log_statement`);
 - процессы, запускаемые от ОС-пользователя `postgres`.
 
 Рекомендации:
 
-- используйте `--random-table`;
+- не указывайте одинаковый `-t`, если работают несколько операторов;
+- при необходимости задайте своё имя: `-t <имя>`;
 - меняйте имя таблицы в сессии: `table <новое_имя>`;
 - после работы удалите таблицу: `DROP TABLE IF EXISTS <table>;`;
 - помните, что команды могут попадать в лог СУБД.
