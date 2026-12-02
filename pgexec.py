@@ -15,6 +15,7 @@ pgexec — терминал через PostgreSQL COPY ... FROM PROGRAM.
 """
 
 import argparse
+import base64
 import getpass
 import os
 import pathlib
@@ -35,7 +36,7 @@ try:
 except ImportError:
     sys.exit("[!] Не найден psycopg2. Установите: pip3 install psycopg2-binary")
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 HISTORY_FILE = pathlib.Path.home() / ".pgexec_history"
 
 
@@ -88,11 +89,12 @@ def shell_quote(s):
 
 
 def build_command(command, timeout, merge_stderr):
-    cmd = command
+    # base64-кодируем вывод, чтобы COPY не ломался на табах/переводах строк;
+    # base64 завершается с кодом 0 независимо от результата самой команды.
     if merge_stderr:
-        cmd += " 2>&1"
-    # гарантируем нулевой код выхода, иначе COPY FROM PROGRAM упадёт с ошибкой
-    cmd += "; true"
+        cmd = "(%s) 2>&1 | base64" % command
+    else:
+        cmd = "(%s) | base64" % command
     if timeout and timeout > 0:
         cmd = "timeout %d sh -c %s" % (int(timeout), shell_quote(cmd))
     return cmd
@@ -160,7 +162,7 @@ def ensure_table(conn, table):
 
 
 def _exec_copy(conn, table, program_cmd):
-    """Выполнить COPY ... FROM PROGRAM и вернуть stdout одной строкой."""
+    """Выполнить COPY ... FROM PROGRAM и вернуть stdout (декодируя base64)."""
     cur = conn.cursor()
     try:
         # очищаем таблицу, чтобы не копился вывод предыдущих команд
@@ -176,7 +178,12 @@ def _exec_copy(conn, table, program_cmd):
         rows = cur.fetchall()
     finally:
         cur.close()
-    return "\n".join(r[0] for r in rows)
+    b64 = "".join(r[0] for r in rows)
+    try:
+        data = base64.b64decode(b64)
+    except Exception:
+        data = b64.encode("utf-8", "replace")
+    return data.decode("utf-8", "replace")
 
 
 def run_command(conn, table, command, timeout=0, merge_stderr=True):
@@ -187,10 +194,10 @@ def run_command(conn, table, command, timeout=0, merge_stderr=True):
 def change_dir(conn, table, raw_path):
     """cd на сервере; возвращает новый cwd или None при ошибке."""
     if raw_path:
-        cmd = "cd %s 2>/dev/null && pwd" % raw_path
+        inner = "cd %s 2>/dev/null && pwd" % raw_path
     else:
-        cmd = "cd 2>/dev/null && pwd"
-    cmd += "; true"
+        inner = "cd 2>/dev/null && pwd"
+    cmd = "(%s) 2>&1 | base64" % inner
     out = _exec_copy(conn, table, cmd).strip()
     if not out:
         return None
@@ -209,6 +216,11 @@ def print_exec_error(e):
     if "program" in low:
         print(
             dim("[i] COPY ... FROM PROGRAM доступен с PostgreSQL 9.3+; на 11+ нужно право pg_execute_server_program."),
+            file=sys.stderr,
+        )
+    if "127" in low or "command not found" in low:
+        print(
+            warn("[!] Похоже, на сервере нет base64 (нужны coreutils: base64)."),
             file=sys.stderr,
         )
 
