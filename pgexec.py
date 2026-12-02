@@ -92,6 +92,8 @@ def build_command(command, timeout, merge_stderr):
     cmd = command
     if merge_stderr:
         cmd += " 2>&1"
+    # гарантируем нулевой код выхода, иначе COPY FROM PROGRAM упадёт с ошибкой
+    cmd += "; true"
     if timeout and timeout > 0:
         cmd = "timeout %d sh -c %s" % (int(timeout), shell_quote(cmd))
     return cmd
@@ -158,6 +160,8 @@ def _exec_copy(conn, table, program_cmd):
     """Выполнить COPY ... FROM PROGRAM и вернуть stdout одной строкой."""
     cur = conn.cursor()
     try:
+        # очищаем таблицу, чтобы не копился вывод предыдущих команд
+        cur.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier(table)))
         cur.execute(
             sql.SQL("COPY {} (output) FROM PROGRAM {}").format(
                 sql.Identifier(table), sql.Literal(program_cmd)
@@ -183,6 +187,7 @@ def change_dir(conn, table, raw_path):
         cmd = "cd %s 2>/dev/null && pwd" % raw_path
     else:
         cmd = "cd 2>/dev/null && pwd"
+    cmd += "; true"
     out = _exec_copy(conn, table, cmd).strip()
     if not out:
         return None
@@ -399,38 +404,37 @@ def run_interactive(conn_args, table, timeout, stderr_separate, no_banner):
         # cd — поддержка смены каталога с сохранением состояния
         if verb == "cd":
             target = arg.strip()
-            if not target:
-                new = change_dir(conn, table, "")
-                if new is None:
-                    print(err("[-] cd: не удалось сменить каталог"))
-                else:
-                    cwd = new
-                continue
-
-            if "&&" in target:
-                left, _, right = target.partition("&&")
-                new = change_dir(conn, table, left.strip())
-                if new is None:
-                    print(err(f"[-] cd: нет такого каталога: {left.strip()}"))
+            try:
+                if not target:
+                    new = change_dir(conn, table, "")
+                    if new is None:
+                        print(err("[-] cd: не удалось сменить каталог"))
+                    else:
+                        cwd = new
                     continue
-                cwd = new
-                try:
+
+                if "&&" in target:
+                    left, _, right = target.partition("&&")
+                    new = change_dir(conn, table, left.strip())
+                    if new is None:
+                        print(err(f"[-] cd: не удалось сменить каталог: {left.strip()}"))
+                        continue
+                    cwd = new
                     out = run_command(
                         conn, table,
                         build_prefix(cwd, env) + right.strip(),
                         timeout, merge_stderr,
                     )
-                except psycopg2.Error as e:
-                    print_exec_error(e)
+                    print(out or dim("(пустой вывод)"))
                     continue
-                print(out or dim("(пустой вывод)"))
-                continue
 
-            new = change_dir(conn, table, target)
-            if new is None:
-                print(err(f"[-] cd: нет такого каталога: {target}"))
-            else:
-                cwd = new
+                new = change_dir(conn, table, target)
+                if new is None:
+                    print(err(f"[-] cd: не удалось сменить каталог: {target}"))
+                else:
+                    cwd = new
+            except psycopg2.Error as e:
+                print_exec_error(e)
             continue
 
         if verb == "pwd":
